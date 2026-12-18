@@ -13,12 +13,22 @@ BUILD="${BUILD:-$(git rev-list --count HEAD 2>/dev/null || echo 1)}"
 BUNDLE_ID="${BUNDLE_ID:-io.github.starladeer.SwiftMD}"
 APP="dist/SwiftMD.app"
 
+# Keep the builder's folders out of the app: map this checkout and the home folder to neutral
+# names in compiler output (Swift, C and C++), and strip debug symbols, which list .o paths.
+PRIVACY_FLAGS=(
+  -Xswiftc -file-prefix-map -Xswiftc "$PWD=SwiftMD"
+  -Xswiftc -file-prefix-map -Xswiftc "$HOME=~"
+  -Xcc "-ffile-prefix-map=$PWD=SwiftMD" -Xcc "-ffile-prefix-map=$HOME=~"
+  -Xcxx "-ffile-prefix-map=$PWD=SwiftMD" -Xcxx "-ffile-prefix-map=$HOME=~"
+)
+
 echo "Building SwiftMD $VERSION ($BUILD)…"
-swift build -c release --product SwiftMD --arch arm64 --arch x86_64
-BIN="$(swift build -c release --product SwiftMD --arch arm64 --arch x86_64 --show-bin-path)"
+swift build -c release --product SwiftMD --arch arm64 --arch x86_64 "${PRIVACY_FLAGS[@]}"
+BIN="$(swift build -c release --product SwiftMD --arch arm64 --arch x86_64 "${PRIVACY_FLAGS[@]}" --show-bin-path)"
 
 rm -rf dist && mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN/SwiftMD" "$APP/Contents/MacOS/SwiftMD"
+strip -S "$APP/Contents/MacOS/SwiftMD"
 
 # Icon: every size macOS asks for, from the 1024 px drawing.
 ICONSET="$(mktemp -d)/AppIcon.iconset"; mkdir -p "$ICONSET"
@@ -49,6 +59,14 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>NSHumanReadableCopyright</key><string>GPL-2.0. Use at your own risk.</string>
 </dict></plist>
 PLIST
+
+# Privacy check: refuse to package if the app still names this Mac's home folder or user.
+LEAKS="$(grep -r -a -l -F -e "$HOME" -e "/$(id -un)/" "$APP" || true)"
+if [ -n "$LEAKS" ]; then
+  echo "Stopped: these files still contain your home folder or user name, so no zip was made:" >&2
+  echo "$LEAKS" >&2
+  exit 1
+fi
 
 if [ -n "${SIGN_ID:-}" ]; then
   echo "Signing with $SIGN_ID…"
